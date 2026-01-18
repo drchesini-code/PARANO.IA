@@ -66,6 +66,13 @@
             animation: flicker 0.5s infinite;
         }
         
+        .loading-subtext {
+            font-size: 0.9rem;
+            color: #666;
+            margin-top: 15px;
+            text-align: center;
+        }
+        
         .loading-dots::after {
             content: '';
             animation: dots 1.5s steps(4, end) infinite;
@@ -127,6 +134,33 @@
             letter-spacing: 2px;
         }
         
+        .precision-badge {
+            display: inline-block;
+            padding: 5px 15px;
+            margin-top: 15px;
+            font-size: 0.7rem;
+            letter-spacing: 2px;
+            border-radius: 3px;
+            animation: badgePulse 2s infinite;
+        }
+        
+        .precision-badge.gps {
+            background: rgba(255, 0, 0, 0.3);
+            border: 1px solid #ff0000;
+            color: #ff0000;
+        }
+        
+        .precision-badge.ip {
+            background: rgba(255, 204, 0, 0.2);
+            border: 1px solid #ffcc00;
+            color: #ffcc00;
+        }
+        
+        @keyframes badgePulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.6; }
+        }
+        
         .data-panel {
             background: linear-gradient(135deg, #111 0%, #1a1a1a 100%);
             border: 1px solid #333;
@@ -179,6 +213,11 @@
             color: #00ff00;
             text-shadow: 0 0 5px #00ff00;
             font-family: 'Courier New', monospace;
+        }
+        
+        .data-value.high-precision {
+            color: #ff0000;
+            text-shadow: 0 0 8px #ff0000;
         }
         
         #map {
@@ -401,6 +440,24 @@
             color: #ff0000;
         }
         
+        .accuracy-indicator {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            background: rgba(0, 0, 0, 0.8);
+            border: 1px solid #00ff00;
+            padding: 8px 12px;
+            z-index: 1000;
+            font-family: 'Courier New', monospace;
+            font-size: 0.7rem;
+            color: #00ff00;
+        }
+        
+        .accuracy-indicator.high {
+            border-color: #ff0000;
+            color: #ff0000;
+        }
+        
         @media (max-width: 600px) {
             .data-row {
                 flex-direction: column;
@@ -422,6 +479,7 @@
         <div class="loading-text">
             RASTREANDO CONEXIÓN<span class="loading-dots"></span>
         </div>
+        <div class="loading-subtext" id="loadingSubtext">Solicitando acceso a sensores...</div>
     </div>
     
     <div class="scanline"></div>
@@ -430,6 +488,7 @@
         <header class="header">
             <h1 class="main-title">YA SABEMOS DÓNDE ESTÁS</h1>
             <p class="subtitle">— SISTEMA DE RASTREO ACTIVO —</p>
+            <div class="precision-badge" id="precisionBadge" style="display: none;"></div>
         </header>
         
         <div class="timestamp" id="timestamp"></div>
@@ -455,6 +514,10 @@
                 <span class="data-label">Coordenadas</span>
                 <span class="data-value" id="coords">Triangulando...</span>
             </div>
+            <div class="data-row" id="accuracyRow" style="display: none;">
+                <span class="data-label">Precisión</span>
+                <span class="data-value high-precision" id="accuracy"></span>
+            </div>
             <div class="data-row">
                 <span class="data-label">Proveedor</span>
                 <span class="data-value" id="isp">Identificando...</span>
@@ -464,6 +527,7 @@
         <div class="map-container">
             <div class="map-label">📍 ZONA DE BÚSQUEDA</div>
             <div id="map"></div>
+            <div class="accuracy-indicator" id="mapAccuracy">PRECISIÓN: CALCULANDO...</div>
             <div class="units-counter">
                 UNIDADES ACTIVAS: <span id="unitCount">0</span>
             </div>
@@ -490,6 +554,12 @@
     
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script>
+        // Configuration
+        let isHighPrecision = false;
+        let targetLat, targetLon;
+        let units = [];
+        let gpsAccuracy = null;
+        
         // Generate case number
         document.getElementById('caseNumber').textContent = Math.floor(Math.random() * 900000 + 100000);
         
@@ -509,18 +579,17 @@
         updateTimestamp();
         setInterval(updateTimestamp, 1000);
         
-        // Initialize map with wider zoom
+        // Initialize map
         let map = L.map('map', {
             zoomControl: false,
             attributionControl: false
         }).setView([-34.6, -58.4], 4);
         
-        // Dark map tiles
         L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
             maxZoom: 19
         }).addTo(map);
         
-        // Custom red marker icon for target
+        // Markers
         const redIcon = L.divIcon({
             className: 'custom-marker',
             html: '<div class="pulse-marker"></div>',
@@ -528,7 +597,6 @@
             iconAnchor: [10, 10]
         });
         
-        // Unit marker icon
         function createUnitIcon(closing = false) {
             return L.divIcon({
                 className: 'unit-icon',
@@ -538,22 +606,34 @@
             });
         }
         
-        // Status messages that cycle
-        const statusMessages = [
+        // Status messages
+        const statusMessagesNormal = [
             { text: "Optimizando ruta de intercepción...", type: "normal" },
             { text: "Canalizando servidores proxy...", type: "normal" },
             { text: "Procesamiento al máximo...", type: "normal" },
-            { text: "Triangulando señal GPS...", type: "normal" },
+            { text: "Triangulando señal...", type: "normal" },
             { text: "Analizando patrones de red...", type: "normal" },
             { text: "Desplegando unidades cercanas...", type: "warning" },
             { text: "Confirmando perímetro...", type: "normal" },
             { text: "Enlazando con satélite...", type: "normal" },
             { text: "Verificando identidad...", type: "warning" },
             { text: "Cruzando bases de datos...", type: "normal" },
-            { text: "Escaneando dispositivos cercanos...", type: "normal" },
-            { text: "Activando reconocimiento facial...", type: "warning" },
-            { text: "Sincronizando con central...", type: "normal" },
-            { text: "Ajustando coordenadas...", type: "normal" },
+        ];
+        
+        const statusMessagesGPS = [
+            { text: "Señal GPS adquirida...", type: "danger" },
+            { text: "Precisión métrica confirmada...", type: "danger" },
+            { text: "Coordenadas exactas obtenidas...", type: "danger" },
+            { text: "Posición en tiempo real...", type: "danger" },
+            { text: "Rastreo satelital activo...", type: "danger" },
+            { text: "Unidades en ruta directa...", type: "danger" },
+            { text: "Perímetro cerrado...", type: "danger" },
+            { text: "Objetivo fijado...", type: "danger" },
+            { text: "Distancia: reduciendo...", type: "danger" },
+            { text: "Intercepción inminente...", type: "danger" },
+        ];
+        
+        const statusMessagesFinal = [
             { text: "Unidades en movimiento...", type: "danger" },
             { text: "Cerrando perímetro...", type: "danger" },
             { text: "Objetivo en rango...", type: "danger" },
@@ -565,7 +645,14 @@
         const statusConsole = document.getElementById('statusConsole');
         
         function addStatusLine() {
-            const msg = statusMessages[statusIndex % statusMessages.length];
+            let messages;
+            if (isHighPrecision) {
+                messages = statusIndex < 10 ? statusMessagesGPS : statusMessagesFinal;
+            } else {
+                messages = statusIndex < 10 ? statusMessagesNormal : statusMessagesFinal;
+            }
+            
+            const msg = messages[statusIndex % messages.length];
             statusIndex++;
             
             const line = document.createElement('div');
@@ -578,83 +665,72 @@
             
             statusConsole.appendChild(line);
             
-            // Keep only last 5 messages
             while (statusConsole.children.length > 5) {
                 statusConsole.removeChild(statusConsole.firstChild);
             }
-            
-            // Scroll to bottom
-            statusConsole.scrollTop = statusConsole.scrollHeight;
         }
         
-        // Moving units system
-        let targetLat, targetLon;
-        let units = [];
+        // Unit system
         const unitCountEl = document.getElementById('unitCount');
         
-        function createUnit(lat, lon) {
-            const marker = L.marker([lat, lon], { icon: createUnitIcon() }).addTo(map);
+        function createUnit() {
+            if (!targetLat || !targetLon) return;
             
-            // Random starting position around target (5-15 km away)
+            // Distance based on precision
+            const baseDistance = isHighPrecision ? 0.01 : 0.08;
             const angle = Math.random() * Math.PI * 2;
-            const distance = 0.05 + Math.random() * 0.1; // ~5-15 km in degrees
+            const distance = baseDistance + Math.random() * baseDistance;
             const startLat = targetLat + Math.cos(angle) * distance;
             const startLon = targetLon + Math.sin(angle) * distance;
             
-            marker.setLatLng([startLat, startLon]);
+            const marker = L.marker([startLat, startLon], { icon: createUnitIcon() }).addTo(map);
             
-            return {
+            units.push({
                 marker: marker,
                 lat: startLat,
                 lon: startLon,
-                speed: 0.0005 + Math.random() * 0.001, // Variable speeds
+                speed: isHighPrecision ? 0.0008 + Math.random() * 0.0012 : 0.0004 + Math.random() * 0.0008,
                 angle: angle
-            };
+            });
+            
+            unitCountEl.textContent = units.length;
         }
         
         function moveUnits() {
-            units.forEach((unit, index) => {
-                // Calculate direction to target
+            const closeThreshold = isHighPrecision ? 0.001 : 0.005;
+            const orbitRadius = isHighPrecision ? 0.0008 : 0.003;
+            
+            units.forEach(unit => {
                 const dLat = targetLat - unit.lat;
                 const dLon = targetLon - unit.lon;
                 const dist = Math.sqrt(dLat * dLat + dLon * dLon);
                 
-                if (dist > 0.005) { // Keep moving until very close (~500m)
-                    // Normalize and apply speed
+                if (dist > closeThreshold) {
                     unit.lat += (dLat / dist) * unit.speed;
                     unit.lon += (dLon / dist) * unit.speed;
-                    
-                    // Add slight random wobble for realism
-                    unit.lat += (Math.random() - 0.5) * 0.0002;
-                    unit.lon += (Math.random() - 0.5) * 0.0002;
-                    
+                    unit.lat += (Math.random() - 0.5) * 0.0001;
+                    unit.lon += (Math.random() - 0.5) * 0.0001;
                     unit.marker.setLatLng([unit.lat, unit.lon]);
                     
-                    // Change color when getting close
-                    if (dist < 0.02) {
+                    if (dist < (isHighPrecision ? 0.005 : 0.02)) {
                         unit.marker.setIcon(createUnitIcon(true));
                     }
                 } else {
-                    // Circle around target when arrived
-                    unit.angle += 0.02;
-                    unit.lat = targetLat + Math.cos(unit.angle) * 0.003;
-                    unit.lon = targetLon + Math.sin(unit.angle) * 0.003;
+                    unit.angle += 0.03;
+                    unit.lat = targetLat + Math.cos(unit.angle) * orbitRadius;
+                    unit.lon = targetLon + Math.sin(unit.angle) * orbitRadius;
                     unit.marker.setLatLng([unit.lat, unit.lon]);
                     unit.marker.setIcon(createUnitIcon(true));
                 }
             });
         }
         
-        function spawnUnits() {
-            if (targetLat && targetLon && units.length < 6) {
-                units.push(createUnit(targetLat, targetLon));
-                unitCountEl.textContent = units.length;
-            }
-        }
-        
         // Typing effect
-        function typeWriter(elementId, text) {
+        function typeWriter(elementId, text, isHighlight = false) {
             const element = document.getElementById(elementId);
+            if (isHighlight) {
+                element.classList.add('high-precision');
+            }
             element.textContent = '';
             let i = 0;
             const interval = setInterval(() => {
@@ -667,112 +743,102 @@
             }, 50);
         }
         
-        // Fetch IP data
-        async function getLocationData() {
+        // Display location on map
+        function displayLocation(lat, lon, zoomLevel, accuracyRadius) {
+            targetLat = lat;
+            targetLon = lon;
+            
+            map.flyTo([lat, lon], zoomLevel, { duration: 2 });
+            
+            setTimeout(() => {
+                L.marker([lat, lon], { icon: redIcon })
+                    .addTo(map)
+                    .bindPopup(`<b style="color: #ff0000;">📍 OBJETIVO LOCALIZADO</b><br>Precisión: ${isHighPrecision ? 'EXACTA' : 'APROXIMADA'}`)
+                    .openPopup();
+                
+                // Accuracy circle
+                L.circle([lat, lon], {
+                    color: isHighPrecision ? '#ff0000' : '#ffcc00',
+                    fillColor: isHighPrecision ? '#ff0000' : '#ffcc00',
+                    fillOpacity: 0.1,
+                    radius: accuracyRadius,
+                    dashArray: isHighPrecision ? null : '10, 10'
+                }).addTo(map);
+                
+                if (!isHighPrecision) {
+                    // Outer zone for IP
+                    L.circle([lat, lon], {
+                        color: '#ff0000',
+                        fillColor: '#ff0000',
+                        fillOpacity: 0.05,
+                        radius: accuracyRadius * 2.5,
+                        dashArray: '10, 10'
+                    }).addTo(map);
+                }
+                
+                // Start units
+                setTimeout(() => {
+                    createUnit();
+                    setInterval(() => {
+                        if (units.length < (isHighPrecision ? 8 : 6)) {
+                            createUnit();
+                        }
+                    }, isHighPrecision ? 3000 : 4000);
+                }, 1500);
+            }, 2000);
+        }
+        
+        // Get IP-based location (fallback)
+        async function getIPLocation() {
+            document.getElementById('loadingSubtext').textContent = 'Rastreando por dirección IP...';
+            
             try {
-                const response = await fetch('http://ip-api.com/json/?fields=status,message,country,countryCode,region,regionName,city,lat,lon,isp,org,query');
+                const response = await fetch('http://ip-api.com/json/?fields=status,country,regionName,city,lat,lon,isp,query');
                 const data = await response.json();
                 
                 if (data.status === 'success') {
-                    targetLat = data.lat;
-                    targetLon = data.lon;
+                    // Show precision badge
+                    const badge = document.getElementById('precisionBadge');
+                    badge.textContent = '⚠ PRECISIÓN: APROXIMADA (IP)';
+                    badge.className = 'precision-badge ip';
+                    badge.style.display = 'inline-block';
+                    
+                    // Update accuracy indicator
+                    const mapAcc = document.getElementById('mapAccuracy');
+                    mapAcc.textContent = 'PRECISIÓN: ~5-10 KM';
+                    mapAcc.className = 'accuracy-indicator';
                     
                     typeWriter('ip', data.query);
-                    setTimeout(() => typeWriter('city', data.city || 'Desconocida'), 300);
+                    setTimeout(() => typeWriter('city', data.city || 'Zona no identificada'), 300);
                     setTimeout(() => typeWriter('region', data.regionName || 'Desconocida'), 600);
                     setTimeout(() => typeWriter('country', data.country || 'Desconocido'), 900);
                     setTimeout(() => typeWriter('coords', `${data.lat.toFixed(4)}, ${data.lon.toFixed(4)}`), 1200);
-                    setTimeout(() => typeWriter('isp', data.isp || data.org || 'Desconocido'), 1500);
+                    setTimeout(() => typeWriter('isp', data.isp || 'Desconocido'), 1500);
                     
-                    // Update map with wider zoom (zoom level 11 = ~10-20km visible)
-                    setTimeout(() => {
-                        map.flyTo([data.lat, data.lon], 11, {
-                            duration: 2
-                        });
-                        
-                        // Add target marker
-                        L.marker([data.lat, data.lon], { icon: redIcon })
-                            .addTo(map)
-                            .bindPopup(`<b style="color: #ff0000;">📍 OBJETIVO LOCALIZADO</b><br>${data.city}, ${data.country}`)
-                            .openPopup();
-                        
-                        // Add larger search zone circle
-                        L.circle([data.lat, data.lon], {
-                            color: '#ff0000',
-                            fillColor: '#ff0000',
-                            fillOpacity: 0.05,
-                            radius: 8000,
-                            dashArray: '10, 10'
-                        }).addTo(map);
-                        
-                        // Inner zone
-                        L.circle([data.lat, data.lon], {
-                            color: '#ffcc00',
-                            fillColor: '#ffcc00',
-                            fillOpacity: 0.08,
-                            radius: 3000,
-                            dashArray: '5, 5'
-                        }).addTo(map);
-                        
-                        // Start spawning units
-                        setTimeout(() => {
-                            spawnUnits();
-                            setInterval(spawnUnits, 4000); // New unit every 4 seconds
-                        }, 2000);
-                        
-                    }, 2000);
+                    displayLocation(data.lat, data.lon, 11, 5000);
                 }
             } catch (error) {
-                // Fallback
+                // Ultimate fallback
                 try {
                     const response = await fetch('https://ipapi.co/json/');
                     const data = await response.json();
                     
-                    targetLat = data.latitude;
-                    targetLon = data.longitude;
+                    const badge = document.getElementById('precisionBadge');
+                    badge.textContent = '⚠ PRECISIÓN: APROXIMADA (IP)';
+                    badge.className = 'precision-badge ip';
+                    badge.style.display = 'inline-block';
                     
-                    typeWriter('ip', data.ip);
-                    setTimeout(() => typeWriter('city', data.city || 'Desconocida'), 300);
+                    typeWriter('ip', data.ip || '?.?.?.?');
+                    setTimeout(() => typeWriter('city', data.city || 'Zona no identificada'), 300);
                     setTimeout(() => typeWriter('region', data.region || 'Desconocida'), 600);
                     setTimeout(() => typeWriter('country', data.country_name || 'Desconocido'), 900);
                     setTimeout(() => typeWriter('coords', `${data.latitude?.toFixed(4) || '?'}, ${data.longitude?.toFixed(4) || '?'}`), 1200);
                     setTimeout(() => typeWriter('isp', data.org || 'Desconocido'), 1500);
                     
                     if (data.latitude && data.longitude) {
-                        setTimeout(() => {
-                            map.flyTo([data.latitude, data.longitude], 11, {
-                                duration: 2
-                            });
-                            
-                            L.marker([data.latitude, data.longitude], { icon: redIcon })
-                                .addTo(map)
-                                .bindPopup(`<b style="color: #ff0000;">📍 OBJETIVO LOCALIZADO</b><br>${data.city}, ${data.country_name}`)
-                                .openPopup();
-                                
-                            L.circle([data.latitude, data.longitude], {
-                                color: '#ff0000',
-                                fillColor: '#ff0000',
-                                fillOpacity: 0.05,
-                                radius: 8000,
-                                dashArray: '10, 10'
-                            }).addTo(map);
-                            
-                            L.circle([data.latitude, data.longitude], {
-                                color: '#ffcc00',
-                                fillColor: '#ffcc00',
-                                fillOpacity: 0.08,
-                                radius: 3000,
-                                dashArray: '5, 5'
-                            }).addTo(map);
-                            
-                            setTimeout(() => {
-                                spawnUnits();
-                                setInterval(spawnUnits, 4000);
-                            }, 2000);
-                        }, 2000);
+                        displayLocation(data.latitude, data.longitude, 11, 5000);
                     }
                 } catch (e) {
-                    console.error('Error fetching location:', e);
                     document.querySelectorAll('.data-value').forEach(el => {
                         el.textContent = 'BLOQUEADO';
                         el.style.color = '#ff0000';
@@ -785,14 +851,85 @@
             }, 1500);
         }
         
-        // Start everything
+        // Get GPS location (primary)
+        function getGPSLocation() {
+            document.getElementById('loadingSubtext').textContent = 'Accediendo a GPS del dispositivo...';
+            
+            if (!navigator.geolocation) {
+                console.log('Geolocation not supported, falling back to IP');
+                getIPLocation();
+                return;
+            }
+            
+            navigator.geolocation.getCurrentPosition(
+                // SUCCESS - GPS granted
+                async (position) => {
+                    isHighPrecision = true;
+                    gpsAccuracy = position.coords.accuracy;
+                    
+                    const lat = position.coords.latitude;
+                    const lon = position.coords.longitude;
+                    
+                    // Show high precision badge
+                    const badge = document.getElementById('precisionBadge');
+                    badge.textContent = '🎯 PRECISIÓN: EXACTA (GPS)';
+                    badge.className = 'precision-badge gps';
+                    badge.style.display = 'inline-block';
+                    
+                    // Update accuracy indicator
+                    const mapAcc = document.getElementById('mapAccuracy');
+                    mapAcc.textContent = `PRECISIÓN: ±${Math.round(gpsAccuracy)}m`;
+                    mapAcc.className = 'accuracy-indicator high';
+                    
+                    // Show accuracy row
+                    document.getElementById('accuracyRow').style.display = 'flex';
+                    
+                    // Still get IP for display
+                    let ipData = { query: 'Oculta', isp: 'Irrelevante' };
+                    try {
+                        const ipResponse = await fetch('http://ip-api.com/json/?fields=query,isp,city,regionName,country');
+                        ipData = await ipResponse.json();
+                    } catch (e) {}
+                    
+                    typeWriter('ip', ipData.query || 'N/A');
+                    setTimeout(() => typeWriter('city', ipData.city || 'Detectada por GPS', true), 300);
+                    setTimeout(() => typeWriter('region', ipData.regionName || 'Detectada', true), 600);
+                    setTimeout(() => typeWriter('country', ipData.country || 'Detectado', true), 900);
+                    setTimeout(() => typeWriter('coords', `${lat.toFixed(6)}, ${lon.toFixed(6)}`, true), 1200);
+                    setTimeout(() => typeWriter('accuracy', `±${Math.round(gpsAccuracy)} metros`, true), 1350);
+                    setTimeout(() => typeWriter('isp', ipData.isp || 'N/A'), 1500);
+                    
+                    // Calculate zoom based on accuracy
+                    let zoomLevel = 16; // Very close
+                    if (gpsAccuracy > 100) zoomLevel = 15;
+                    if (gpsAccuracy > 500) zoomLevel = 14;
+                    if (gpsAccuracy > 1000) zoomLevel = 13;
+                    
+                    displayLocation(lat, lon, zoomLevel, Math.max(gpsAccuracy, 50));
+                    
+                    setTimeout(() => {
+                        document.getElementById('loadingScreen').classList.add('hidden');
+                    }, 1500);
+                },
+                // ERROR - GPS denied or failed
+                (error) => {
+                    console.log('GPS error:', error.message, '- falling back to IP');
+                    document.getElementById('loadingSubtext').textContent = 'GPS denegado. Usando IP...';
+                    setTimeout(getIPLocation, 1000);
+                },
+                // OPTIONS
+                {
+                    enableHighAccuracy: true,
+                    timeout: 10000,
+                    maximumAge: 0
+                }
+            );
+        }
+        
+        // Start
         window.addEventListener('load', () => {
-            setTimeout(getLocationData, 500);
-            
-            // Status messages every 3 seconds
+            setTimeout(getGPSLocation, 500);
             setInterval(addStatusLine, 3000);
-            
-            // Move units every 100ms for smooth animation
             setInterval(moveUnits, 100);
         });
         
@@ -801,9 +938,7 @@
             const title = document.querySelector('.main-title');
             if (Math.random() > 0.95) {
                 title.style.transform = `translate(${Math.random() * 4 - 2}px, ${Math.random() * 4 - 2}px)`;
-                setTimeout(() => {
-                    title.style.transform = 'translate(0, 0)';
-                }, 50);
+                setTimeout(() => title.style.transform = 'translate(0, 0)', 50);
             }
         }, 100);
     </script>
